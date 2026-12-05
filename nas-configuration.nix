@@ -1,5 +1,6 @@
 #
 # nas-configuration.nix  (Design A: split encryption roots)
+#  nixnas-version: 3   (read by upgrade.sh; leave this line in)
 #
 # Full NixOS configuration for a headless NAS running gitea, with an
 # encrypted ZFS mirror, daily scrubs, snapshots, nightly auto-updates,
@@ -23,7 +24,7 @@
 #   tank/backups-enc/laptop  -> /tank/backups/laptop
 #
 
-{ config, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 {
   imports = [ ./hardware-configuration.nix ];
@@ -121,7 +122,7 @@
   services.openssh = {
     enable = true;
     settings = {
-      # Password auth is enabled for regular users because recover.sh
+      # Password auth is enabled for regular users because nas-recover.sh
       # (disaster recovery from a brand-new laptop with no trusted SSH
       # key) authenticates with your account password. Root remains
       # key-only regardless. If you set this to false, recovery from a
@@ -138,11 +139,15 @@
     stateDir = "/tank/gitea";
     lfs.enable = true;
     settings = {
+      # NixOS 26.05 and later refuse DOMAIN (gitea now takes the host
+      # from ROOT_URL). It's only set for older releases, so a NAS still
+      # on 25.11 can run this file before its release upgrade.
       server = {
-        DOMAIN = "YOUR_NAS_IP";
         ROOT_URL = "http://YOUR_NAS_IP:3000/";
         HTTP_PORT = 3000;
         SSH_PORT = 22;
+      } // lib.optionalAttrs (lib.versionOlder config.system.nixos.release "26.05") {
+        DOMAIN = "YOUR_NAS_IP";
       };
       service.DISABLE_REGISTRATION = true;
     };
@@ -220,10 +225,10 @@
   # ---- Sleep/suspend prevention ----
   # A NAS should never suspend. logind covers lid/idle; the masked
   # targets stop anything else from calling systemctl suspend.
-  services.logind = {
-    lidSwitch = "ignore";
-    lidSwitchExternalPower = "ignore";
-    lidSwitchDocked = "ignore";
+  services.logind.settings.Login = {
+    HandleLidSwitch = "ignore";
+    HandleLidSwitchExternalPower = "ignore";
+    HandleLidSwitchDocked = "ignore";
   };
   systemd.targets = {
     sleep.enable = false;
