@@ -16,13 +16,18 @@
 #                        Its gitea DOMAIN setting no longer evaluates on
 #                        current NixOS 26.05, so nightly upgrades fail.
 #
-#   v3 (this version)    Same pool layout as v2. Config files carry a
-#                        "nixnas-version: 3" marker so this script can
-#                        tell them apart.
+#   v3 (December 2026)   Same pool layout as v2. Config files carry a
+#                        "nixnas-version: N" marker so this script can
+#                        tell versions apart.
+#
+#   v4 (this version)    The NAS's nightly reboot waits for a running
+#                        backup instead of cutting it off, and the
+#                        laptop's gitea unlock waits for that reboot.
 #
 # Run from a checkout of this repo (the script uses the .nix files next
 # to it as templates), as root, on each machine. NAS first, then the
-# laptop, on the same day and outside the 02:00-04:10 nightly window:
+# laptop, on the same day and outside the 02:00-04:10 nightly window (later if a
+# backup is still running):
 #
 #   sudo ./upgrade.sh status
 #       Report what version each part is at. Changes nothing.
@@ -60,7 +65,7 @@ shopt -u patsub_replacement 2>/dev/null || true   # bash 5.2: '&' stays literal 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NIXOS_DIR="${NIXOS_DIR:-/etc/nixos}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
-CURRENT_VERSION=3
+CURRENT_VERSION=4
 
 DRY_RUN=0
 RELEASE=""
@@ -135,7 +140,7 @@ pool_layout() {
 
 # ---------------------------------------------------------------- config helpers
 
-# v1 | v2 | v3 | unknown
+# v1 | v2 | v3 | v4 | unknown
 config_version() {
   local f="$1" marker
   marker="$(extract "$f" '.*nixnas-version:[[:space:]]*([0-9]+).*')"
@@ -451,7 +456,7 @@ cmd_nas() {
 
   case "$(pool_layout)" in
     v1|partial) migrate_v1_pool ;;
-    split)      note "Pool already uses split encryption roots (v2/v3). Nothing to migrate." ;;
+    split)      note "Pool already uses split encryption roots (v2 and later). Nothing to migrate." ;;
     none)       die "No pool 'tank' with NixNAS datasets is imported here. Is this the NAS? (zpool import tank)" ;;
   esac
 
