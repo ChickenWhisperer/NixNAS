@@ -27,7 +27,7 @@ Already running an earlier version? See [Upgrading](#upgrading).
   pruned first.
 - **Auto-update + garbage collect + optimise + reboot** at 03:30–04:00
   on both machines.
-- **Automatic gitea unlock** at 04:05 from the laptop, so your git
+- **Automatic gitea unlock** from the laptop after the nightly NAS reboot, so your git
   server comes back up after the nightly NAS reboot without manual
   intervention. A manual `unlock-nas` helper command is also provided
   for unscheduled reboots.
@@ -147,8 +147,8 @@ adjust the configs. The included scripts assume the mirror layout.
 | 03:30 | Both machines pull channel updates and rebuild. |
 | 03:45 | Both machines garbage-collect the Nix store. |
 | 03:50 | Both machines optimise the Nix store. |
-| 04:00 | NAS reboots. (The laptop doesn't by default; uncomment the block in `laptop-configuration.nix` if you want it to.) |
-| 04:05 | Laptop unlocks the gitea dataset on the NAS and restarts gitea. The backup dataset stays sealed until the next 03:00 sync. |
+| 04:00 | NAS reboots, unless a backup is still running, in which case it waits for it to finish (up to 3 hours). (The laptop doesn't reboot by default; uncomment the block in `laptop-configuration.nix` if you want it to.) |
+| 04:05 | Laptop waits for the NAS to come back from its reboot, then unlocks the gitea dataset and restarts gitea. The backup dataset stays sealed until the next 03:00 sync. |
 
 If the NAS reboots unexpectedly during the day, run `unlock-nas` on
 the laptop to bring gitea back up.
@@ -180,7 +180,8 @@ It handles both earlier versions of this repo:
 |---|---|---|
 | v1 (May 2026) | one encryption root, `tank/encrypted`, with `gitea`, `backups` and `backups/laptop` under it | shipped with `system.stateVersion = "25.11"` |
 | v2 (September 2026) | split roots: `tank/gitea-enc`, `tank/backups-enc` | its gitea `DOMAIN` setting is rejected by current NixOS 26.05, so the nightly 03:30 upgrade fails on the NAS |
-| v3 (current) | same as v2 | configs carry a `nixnas-version: 3` line |
+| v3 (December 2026) | same as v2 | configs carry a `nixnas-version: 3` line; the 04:00 NAS reboot can cut off a backup that runs longer than an hour |
+| v4 (current) | same as v2 | the NAS reboot waits for a running backup, and the gitea unlock waits for the reboot |
 
 Run it from a copy of this repo, NAS first, then the laptop, on the
 same day and outside the 02:00–04:10 window. Start with `status`, which

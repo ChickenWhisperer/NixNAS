@@ -1,6 +1,6 @@
 #
 # laptop-configuration.nix  (Design A: split encryption roots)
-#  nixnas-version: 3   (read by upgrade.sh; leave this line in)
+#  nixnas-version: 4   (read by upgrade.sh; leave this line in)
 #
 # Import this from your existing /etc/nixos/configuration.nix:
 #
@@ -16,7 +16,7 @@
 #   - Replace every YOUR_NAS_IP with the NAS's static LAN IP.
 #
 # Encryption model on the NAS (two independent encryption roots, one key):
-#   tank/gitea-enc    unlocked at 04:05, stays up all day
+#   tank/gitea-enc    unlocked after the nightly NAS reboot, stays up all day
 #   tank/backups-enc  locked ~23.9h/day; this module unlocks it for the
 #                     duration of the 03:00 rsync, then re-locks it
 #
@@ -25,7 +25,8 @@
 #   03:30  nixos-rebuild switch from updated channel
 #   03:45  nix-collect-garbage
 #   03:50  nix-store --optimise
-#   04:05  unlock gitea-enc on the NAS (it rebooted at 04:00)
+#   04:05  unlock gitea-enc on the NAS once it has rebooted (04:00,
+#          or later if the backup was still running)
 #
 
 { config, pkgs, ... }:
@@ -90,7 +91,10 @@
       done
 
       rc=0
-      rsync -aAXH --delete \
+      # --partial-dir: if the run is cut off (laptop sleeps, network
+      # drops), half-sent files are kept out of sight and resumed next
+      # time instead of being sent again from scratch.
+      rsync -aAXH --delete --partial-dir=.rsync-partial \
         --exclude='.cache' \
         --exclude='.local/share/Trash' \
         --exclude='.local/share/docker' \
@@ -149,28 +153,42 @@
     dates = [ "03:50" ];
   };
 
-  # ---- 04:05 unlock gitea on the NAS after its 04:00 reboot ----
+  # ---- 04:05 unlock gitea on the NAS after its nightly reboot ----
   # Only gitea-enc. The backups root stays sealed until tomorrow's
   # 03:00 bracket.
+  #
+  # The NAS reboots at 04:00, or later if a backup is still running
+  # (it waits up to 3 hours). gitea-enc is unlocked all day and only
+  # locked right after a reboot, so: wait until the NAS answers AND
+  # gitea-enc is locked, then unlock it. If gitea is already up when we
+  # start, the reboot hasn't happened yet, so keep waiting.
   systemd.services.unlock-nas = {
     description = "Unlock the NAS gitea dataset after nightly reboot";
     serviceConfig = {
       Type = "oneshot";
       User = "YOUR_USERNAME";
+      TimeoutStartSec = "infinity";
     };
     path = [ pkgs.openssh ];
     script = ''
-      # Wait up to 5 minutes for the NAS to come back from its reboot.
-      for i in $(seq 1 30); do
-        if ssh -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
-             root@YOUR_NAS_IP true 2>/dev/null; then
-          break
+      for i in $(seq 1 240); do          # up to ~4 hours
+        status="$(ssh -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
+                    root@YOUR_NAS_IP 'zfs get -H -o value keystatus tank/gitea-enc' 2>/dev/null || true)"
+        if [ "$status" = "unavailable" ]; then
+          ssh root@YOUR_NAS_IP \
+            'zfs load-key tank/gitea-enc && zfs mount tank/gitea-enc && systemctl --no-block restart gitea' \
+            < /home/YOUR_USERNAME/.config/nas-key
+          echo "gitea unlocked."
+          exit 0
         fi
-        sleep 10
+        sleep 60
       done
-      ssh root@YOUR_NAS_IP \
-        'zfs load-key tank/gitea-enc && zfs mount tank/gitea-enc && systemctl --no-block restart gitea' \
-        < /home/YOUR_USERNAME/.config/nas-key
+      if [ "$status" = "available" ]; then
+        echo "The NAS didn't reboot within 4 hours, but gitea is up; nothing to do."
+        exit 0
+      fi
+      echo "Couldn't reach the NAS for 4 hours; gitea may be down. Run unlock-nas by hand." >&2
+      exit 1
     '';
   };
   systemd.timers.unlock-nas = {
@@ -191,16 +209,23 @@
   };
 
   # ---- Optional: nightly reboot ----
-  # Uncomment to reboot the laptop at 04:15 (after the unlock has
-  # fired). Catches config bugs on a schedule you control and applies
-  # kernel updates promptly.
+  # Uncomment to reboot the laptop at 04:15. Catches config bugs on a
+  # schedule you control and applies kernel updates promptly. It waits
+  # until the backup and the gitea unlock have both finished, since
+  # both can run late when a backup is big.
   #
   # systemd.timers.nightly-reboot = {
   #   wantedBy = [ "timers.target" ];
   #   timerConfig.OnCalendar = "*-*-* 04:15:00";
   # };
   # systemd.services.nightly-reboot = {
-  #   serviceConfig.Type = "oneshot";
-  #   script = "${pkgs.systemd}/bin/systemctl reboot";
+  #   serviceConfig = { Type = "oneshot"; TimeoutStartSec = "infinity"; };
+  #   script = ''
+  #     while ${pkgs.systemd}/bin/systemctl is-active --quiet nas-backup.service \
+  #        || ${pkgs.systemd}/bin/systemctl is-active --quiet unlock-nas.service; do
+  #       sleep 60
+  #     done
+  #     ${pkgs.systemd}/bin/systemctl reboot
+  #   '';
   # };
 }

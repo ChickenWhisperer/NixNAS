@@ -1,10 +1,10 @@
 #
 # nas-configuration.nix  (Design A: split encryption roots)
-#  nixnas-version: 3   (read by upgrade.sh; leave this line in)
+#  nixnas-version: 4   (read by upgrade.sh; leave this line in)
 #
 # Full NixOS configuration for a headless NAS running gitea, with an
 # encrypted ZFS mirror, daily scrubs, snapshots, nightly auto-updates,
-# and a 04:00 reboot.
+# and a 04:00 reboot (delayed while a backup is still running).
 #
 # Use as /etc/nixos/configuration.nix on the NAS.
 #
@@ -266,9 +266,26 @@
     wantedBy = [ "timers.target" ];
     timerConfig.OnCalendar = "*-*-* 04:00:00";
   };
+  # Never reboot in the middle of a backup. The laptop keeps
+  # tank/backups-enc unlocked for exactly as long as its rsync runs, so
+  # wait while it's unlocked. After 3 hours, reboot anyway: by then the
+  # laptop has most likely gone away mid-backup, and the reboot re-locks
+  # the dataset. (The laptop's unlock-nas job waits for this reboot,
+  # however late it comes.)
   systemd.services.nightly-reboot = {
-    serviceConfig.Type = "oneshot";
-    script = "${pkgs.systemd}/bin/systemctl reboot";
+    serviceConfig = {
+      Type = "oneshot";
+      TimeoutStartSec = "infinity";
+    };
+    script = ''
+      for i in $(seq 1 180); do
+        status="$(${config.boot.zfs.package}/bin/zfs get -H -o value keystatus tank/backups-enc 2>/dev/null || true)"
+        [ "$status" = "available" ] || break
+        [ "$i" -eq 1 ] && echo "A backup is still running; waiting for it before rebooting."
+        sleep 60
+      done
+      ${pkgs.systemd}/bin/systemctl reboot
+    '';
   };
 
   # Set to the NixOS release you FIRST installed this machine with.
