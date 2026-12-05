@@ -8,7 +8,7 @@
 #   2. The NAS encryption-key file at ~/.config/nas-key, derived as
 #      sha256(passphrase). The passphrase itself is never stored, so if
 #      this laptop is destroyed you can reconstruct the key from memory
-#      using recover.sh on a fresh install.
+#      using nas-recover.sh on a fresh install.
 #
 
 set -euo pipefail

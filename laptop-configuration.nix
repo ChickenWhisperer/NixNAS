@@ -1,5 +1,6 @@
 #
 # laptop-configuration.nix  (Design A: split encryption roots)
+#  nixnas-version: 3   (read by upgrade.sh; leave this line in)
 #
 # Import this from your existing /etc/nixos/configuration.nix:
 #
@@ -72,52 +73,52 @@
         exit 1
       fi
 
-  # ---- Space-based pruning ----
-  # Ensure the pool never fills up completely, leaving room for gitea and the OS.
-  # If usage exceeds 85%, delete the oldest snapshot(s) until it drops below.
-  USAGE=$(ssh root@YOUR_NAS_IP "zpool list -H -o capacity tank" | tr -d '%')
-  while [ "$USAGE" -gt 85 ]; do
-    OLDEST=$(ssh root@YOUR_NAS_IP "zfs list -H -o name -t snapshot -r tank/backups-enc | head -n 1")
-    if [ -z "$OLDEST" ]; then
-      echo "No more snapshots to prune, but pool is still $USAGE% full." >&2
-      break
-    fi
-    echo "Pool is $USAGE% full. Pruning oldest snapshot: $OLDEST"
-    ssh root@YOUR_NAS_IP "zfs destroy '$OLDEST'"
-    USAGE=$(ssh root@YOUR_NAS_IP "zpool list -H -o capacity tank" | tr -d '%')
-  done
+      # ---- Space-based pruning ----
+      # Keep the pool from filling up, leaving room for gitea and the OS.
+      # While usage is above 85%, delete the oldest backup snapshot
+      # (sorted by creation time, across backups-enc and its children).
+      USAGE=$(ssh root@YOUR_NAS_IP "zpool list -H -o capacity tank" | tr -d '%')
+      while [ "$USAGE" -gt 85 ]; do
+        OLDEST=$(ssh root@YOUR_NAS_IP "zfs list -H -o name -t snapshot -s creation -r tank/backups-enc | head -n 1")
+        if [ -z "$OLDEST" ]; then
+          echo "No more snapshots to prune, but pool is still $USAGE% full." >&2
+          break
+        fi
+        echo "Pool is $USAGE% full. Pruning oldest snapshot: $OLDEST"
+        ssh root@YOUR_NAS_IP "zfs destroy '$OLDEST'" || break  # never skip the re-lock below
+        USAGE=$(ssh root@YOUR_NAS_IP "zpool list -H -o capacity tank" | tr -d '%')
+      done
 
-  rc=0
-  rsync -aAXH --delete \
-    --exclude='.cache' \
-    --exclude='.local/share/Trash' \
-    --exclude='.local/share/docker' \
-    --exclude='.local/share/containers' \
-    --exclude='.steam' \
-    --exclude='.local/share/Steam' \
-    --exclude='node_modules' \
-    --exclude='.npm' \
-    --exclude='.cargo/registry' \
-    --exclude='.rustup' \
-    --exclude='.gradle/caches' \
-    --exclude='.m2/repository' \
-    -e "ssh -i /home/YOUR_USERNAME/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new" \
-    /home/YOUR_USERNAME/ \
-    backup@YOUR_NAS_IP:/tank/backups/laptop/ || rc=$?
+      rc=0
+      rsync -aAXH --delete \
+        --exclude='.cache' \
+        --exclude='.local/share/Trash' \
+        --exclude='.local/share/docker' \
+        --exclude='.local/share/containers' \
+        --exclude='.steam' \
+        --exclude='.local/share/Steam' \
+        --exclude='node_modules' \
+        --exclude='.npm' \
+        --exclude='.cargo/registry' \
+        --exclude='.rustup' \
+        --exclude='.gradle/caches' \
+        --exclude='.m2/repository' \
+        -e "ssh -i /home/YOUR_USERNAME/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new" \
+        /home/YOUR_USERNAME/ \
+        backup@YOUR_NAS_IP:/tank/backups/laptop/ || rc=$?
 
-  # rsync exits with 23 if it couldn't read some files (e.g. root-owned
-  # files in your home dir from Docker/VMs) and 24 if files vanished
-  # during the sync. We treat these as successful partial backups.
-  if [ "$rc" -eq 23 ] || [ "$rc" -eq 24 ]; then
-    echo "rsync finished with warnings (code $rc), treating as success."
-    rc=0
-  fi
+      # rsync exits with 23 if it couldn't read some files (e.g. root-owned
+      # files in your home dir from Docker/VMs) and 24 if files vanished
+      # during the sync. We treat these as successful partial backups.
+      if [ "$rc" -eq 23 ] || [ "$rc" -eq 24 ]; then
+        echo "rsync finished with warnings (code $rc), treating as success."
+        rc=0
+      fi
 
-  # Re-lock no matter what happened above.
-  ssh root@YOUR_NAS_IP \
-    'zfs unmount tank/backups-enc/laptop; zfs unmount tank/backups-enc; zfs unload-key tank/backups-enc'
-  exit $rc
-
+      # Re-lock no matter what happened above.
+      ssh root@YOUR_NAS_IP \
+        'zfs unmount tank/backups-enc/laptop; zfs unmount tank/backups-enc; zfs unload-key tank/backups-enc'
+      exit $rc
     '';
   };
   systemd.timers.nas-backup = {
@@ -183,10 +184,10 @@
   # ---- Lid behavior ----
   # The nightly jobs run while you're away, so the laptop must stay
   # awake when plugged in. Plug in before bed.
-  services.logind = {
-    lidSwitch = "suspend";              # on battery: suspend
-    lidSwitchExternalPower = "lock";    # plugged in: lock only
-    lidSwitchDocked = "ignore";         # docked: stay on
+  services.logind.settings.Login = {
+    HandleLidSwitch = "suspend";              # on battery: suspend
+    HandleLidSwitchExternalPower = "lock";    # plugged in: lock only
+    HandleLidSwitchDocked = "ignore";         # docked: stay on
   };
 
   # ---- Optional: nightly reboot ----

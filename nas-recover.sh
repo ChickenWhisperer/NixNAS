@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# recover.sh — full recovery onto a FRESH NixOS install.
+# nas-recover.sh — full recovery onto a FRESH NixOS install.
 #
 # Scenario: your laptop is dead/lost. You have a new machine with a
 # fresh NixOS install, on the same LAN as the (still working) NAS, and
