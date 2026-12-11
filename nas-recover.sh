@@ -8,7 +8,7 @@
 #
 #   1. Re-derives the encryption key from your passphrase
 #   2. Generates a new SSH key on this machine
-#   3. Unlocks both encryption roots on the NAS (you authenticate with
+#   3. Unlocks the backups on the NAS (you authenticate with
 #      your NAS account password — this is why the NAS config keeps
 #      PasswordAuthentication enabled)
 #   4. Authorizes the new SSH key for the backup user
@@ -29,11 +29,12 @@
 #
 #   zpool import -f tank
 #   read -rs PASS; KEY=$(printf '%s' "$PASS" | sha256sum | awk '{print $1}')
-#   printf '%s' "$KEY" | zfs load-key tank/gitea-enc
 #   printf '%s' "$KEY" | zfs load-key tank/backups-enc
 #   zfs mount -a
 #
-# Your data is then at /tank/backups/laptop and /tank/gitea.
+# Your data is then at /tank/backups/laptop. (If you still have the
+# retired gitea dataset from NixNAS v4 or earlier, unlock it the same
+# way: printf '%s' "$KEY" | zfs load-key tank/gitea-enc)
 # ----------------------------------------------------------------
 #
 
@@ -117,12 +118,10 @@ if ! zpool list tank &>/dev/null; then
   zpool import tank 2>/dev/null || zpool import -d /dev/disk/by-id tank
 fi
 
-# Unlock both encryption roots (skip any already unlocked)
-for ds in tank/gitea-enc tank/backups-enc; do
-  if [ "$(zfs get -H -o value keystatus "$ds")" != "available" ]; then
-    zfs load-key -L file:///tmp/recover.key "$ds"
-  fi
-done
+# Unlock the backups (skip if already unlocked)
+if [ "$(zfs get -H -o value keystatus tank/backups-enc)" != "available" ]; then
+  zfs load-key -L file:///tmp/recover.key tank/backups-enc
+fi
 zfs mount -a
 mountpoint -q /tank/backups/laptop || { echo "backups dataset failed to mount" >&2; exit 1; }
 
@@ -134,14 +133,6 @@ chown -R backup:users /tank/backups/.ssh
 chmod 700 /tank/backups/.ssh
 chmod 600 /tank/backups/.ssh/authorized_keys
 
-# Defensive: ensure gitea's expected state skeleton exists before restart.
-# On an existing pool it already does; this guards the edge case where it
-# doesn't. Safe here because `zfs mount -a` ran above, so /tank/gitea is a
-# real mountpoint, not a stub on the root filesystem.
-mkdir -p /tank/gitea/custom/conf
-chown gitea:gitea /tank/gitea /tank/gitea/custom /tank/gitea/custom/conf
-
-systemctl restart gitea || true
 shred -u /tmp/recover.key /tmp/recover.pub
 echo "NAS unlocked; new machine authorized."
 REMOTE
@@ -175,7 +166,7 @@ unset PASS
 chmod 600 "$HOME/.config/nas-key"
 
 echo
-echo "Re-locking the backups dataset (gitea stays up)..."
+echo "Re-locking the backups dataset..."
 ssh "${SSH_OPTS[@]}" -t "$NAS_USER@$NAS_IP" \
   'sudo bash -c "zfs unmount tank/backups-enc/laptop; zfs unmount tank/backups-enc; zfs unload-key tank/backups-enc"'
 
@@ -185,17 +176,18 @@ cat <<'EOF'
 Recovery complete.
 
   - Your home directory is restored.
-  - gitea is up; backups are re-sealed.
+  - The backups are sealed again.
   - Your old SSH key is back at ~/.ssh/id_ed25519 and is the one
     the NAS's configuration.nix trusts declaratively.
 
 Remaining steps to make this machine the new "laptop":
 
-  1. Copy laptop-configuration.nix into /etc/nixos/, fill in your
-     username and the NAS IP, import it from configuration.nix,
-     and run: sudo nixos-rebuild switch
-  2. Verify the timers exist:
-       systemctl list-timers | grep -E 'nas-backup|unlock-nas'
+  1. Copy laptop-configuration.nix from the NixNAS repo into
+     /etc/nixos/, fill in your username and the NAS IP, import
+     ./laptop-configuration.nix from configuration.nix, and run:
+     sudo nixos-rebuild switch
+  2. Verify the timer exists:
+       systemctl list-timers | grep nas-backup
   3. Optionally run a manual backup to confirm the loop:
        sudo systemctl start nas-backup
 
