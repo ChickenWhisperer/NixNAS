@@ -33,6 +33,8 @@ Already running an earlier version? See [Upgrading](#upgrading).
   ordinary machine setup plus two NixNAS lines. Schedules, snapshot
   counts and rsync excludes are options with sensible defaults (see
   [Options](#options)).
+- **Extra datasets** for other services on the NAS, such as a mail
+  backup, with one line each (see [Extra datasets](#extra-datasets)).
 - **Recovery script** (`nas-recover.sh`) that walks you through
   unlocking the pool from a fresh machine if the laptop dies, with
   instructions for when the NAS dies too.
@@ -239,6 +241,9 @@ in `configuration.nix` (or `laptop-configuration.nix`).
 | `nixnas.nas.passwordAuthentication` | `true` | SSH password logins for normal users (needed by `nas-recover.sh`) |
 | `nixnas.nas.scrubTime` | `"*-*-* 02:00:00"` | daily scrub |
 | `nixnas.nas.snapshots.daily` / `.monthly` | `30` / `6` | backup snapshots to keep |
+| `nixnas.nas.datasets.<name>` | `{ }` | an extra unencrypted dataset `tank/<name>` (see [Extra datasets](#extra-datasets)) |
+| `nixnas.nas.datasets.<name>.mountpoint` | `"/tank/<name>"` | where a new dataset is mounted |
+| `nixnas.nas.datasets.<name>.snapshots` | `true` | daily and monthly snapshots, same counts as the backups |
 | `nixnas.nas.nightlyReboot.enable` | `true` | the 04:00 reboot |
 | `nixnas.nas.nightlyReboot.time` | `"*-*-* 04:00:00"` | when to reboot |
 | `nixnas.nas.nightlyReboot.maxWaitForBackup` | `180` | minutes the reboot waits for a running backup |
@@ -259,6 +264,43 @@ For example, to skip a big folder and keep two weeks of daily snapshots:
 nixnas.laptop.extraExcludes = [ "Videos/raw" ];   # on the laptop
 nixnas.nas.snapshots.daily = 14;                 # on the NAS
 ```
+
+### Extra datasets
+
+Other services on the NAS can get their own space on the mirror. Each
+entry under `nixnas.nas.datasets` becomes a dataset `tank/<name>`:
+
+```nix
+nixnas.nas.datasets.gmail = { };   # tank/gmail, mounted at /tank/gmail
+nixnas.nas.datasets.media = { mountpoint = "/srv/media"; snapshots = false; };
+```
+
+- **Created for you:** after the pool is imported at boot, and on every
+  `nixos-rebuild switch`, a missing dataset is created and mounted. If
+  the pool didn't import (a missing disk), the step is skipped and the
+  system boots as usual.
+- **Existing datasets are left alone:** NixNAS only mounts them. It
+  never changes their properties, so changing `mountpoint` later has no
+  effect on a dataset that already exists; use
+  `zfs set mountpoint=/new/path tank/<name>` yourself.
+- **Not encrypted.** `tank/backups-enc` is locked except while the
+  laptop backs up, so a service that writes at night couldn't use it.
+  Anything you put in an extra dataset is readable by anyone with the
+  disks. Keep that in mind for something like a mail archive.
+- **Snapshots:** with `snapshots = true` (the default), sanoid keeps
+  `nixnas.nas.snapshots.daily` daily and `.monthly` monthly snapshots,
+  including any child datasets.
+- **Removing an entry never deletes data.** The dataset stays on the
+  pool, no longer snapshotted. To remove it for good, check what's in
+  it and then run `sudo zfs destroy -r tank/<name>` yourself; that
+  can't be undone.
+- **Names:** a plain name, no slashes. `backups`, `backups-enc`,
+  `gitea` and `gitea-enc` are taken, and a mountpoint can't be under
+  `/tank/backups` or `/tank/gitea`.
+
+The new dataset is owned by root. A service that writes as another
+user should create its own folder inside it (for example with
+`systemd.tmpfiles.rules`).
 
 ## Upgrading
 
@@ -434,6 +476,8 @@ use `nas.local` in place of `YOUR_NAS_IP` in the commands here.
   need to guess your passphrase, hash each guess, and try it. Choose a
   strong passphrase (4–5 random words minimum); SHA-256 is fast, so
   short/common passphrases will not survive.
+  This covers the laptop backups only: any
+  [extra datasets](#extra-datasets) are not encrypted.
 - **Threat: someone steals the laptop and only the laptop.** They have
   the key file. The NAS is still on your network and theirs is not, so
   they can't directly unlock anything. Full-disk encryption on the

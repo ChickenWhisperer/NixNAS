@@ -8,6 +8,7 @@
 #     the laptop can pipe the encryption key to `zfs load-key`
 #   - no suspend, ever
 #   - a 04:00 reboot that waits while a backup is still running
+#   - optional extra datasets (nixnas.nas.datasets) for other services
 #
 # Turn it on with nixnas.nas.enable = true. The pool itself is created
 # by nas-setup.sh, not here.
@@ -19,6 +20,16 @@ let
   cfg = config.nixnas.nas;
   pool = "tank";
   backupsRoot = "${pool}/backups-enc";
+  zfs = "${config.boot.zfs.package}/bin/zfs";
+  zpool = "${config.boot.zfs.package}/bin/zpool";
+
+  # Names and paths the module already uses (or used: the old gitea
+  # dataset may still be on the pool).
+  reservedNames = [ "backups-enc" "backups" "gitea-enc" "gitea" ];
+  reservedPaths = [ "/${pool}/backups" "/${pool}/gitea" ];
+  under = dir: path: path == dir || lib.hasPrefix "${dir}/" path;
+
+  mountpoints = lib.mapAttrsToList (_: d: d.mountpoint) cfg.datasets;
 in
 {
   options.nixnas.nas = {
@@ -74,6 +85,46 @@ in
       };
     };
 
+    datasets = lib.mkOption {
+      default = { };
+      example = lib.literalExpression ''
+        {
+          gmail = { };                                  # tank/gmail at /tank/gmail
+          media = { mountpoint = "/srv/media"; snapshots = false; };
+        }
+      '';
+      description = ''
+        Extra ZFS datasets on the pool for other services to write to,
+        such as a mail backup. Each entry <name> becomes tank/<name>.
+        At boot (and on every switch), a missing dataset is created and
+        mounted; an existing one is left as it is and only mounted.
+        Removing an entry never destroys anything: the dataset stays on
+        the pool until you destroy it by hand.
+
+        These datasets are NOT encrypted: tank/backups-enc is locked
+        except during the laptop's backup, so a service that writes at
+        night couldn't use it.
+      '';
+      type = lib.types.attrsOf (lib.types.submodule ({ name, ... }: {
+        options = {
+          mountpoint = lib.mkOption {
+            type = lib.types.str;
+            default = "/${pool}/${name}";
+            defaultText = lib.literalExpression ''"/tank/<name>"'';
+            description = "Where to mount the dataset when it is created.";
+          };
+          snapshots = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = ''
+              Take daily and monthly snapshots (the same counts as the
+              backups, nixnas.nas.snapshots), including child datasets.
+            '';
+          };
+        };
+      }));
+    };
+
     nightlyReboot = {
       enable = lib.mkOption {
         type = lib.types.bool;
@@ -106,6 +157,25 @@ in
       {
         assertion = cfg.laptopSshKeys != [ ];
         message = "nixnas.nas.laptopSshKeys is empty: paste in the SSH public key that laptop-setup.sh printed.";
+      }
+    ] ++ lib.concatLists (lib.mapAttrsToList (name: d: [
+      {
+        assertion = builtins.match "[A-Za-z0-9][A-Za-z0-9_.:-]*" name != null;
+        message = "nixnas.nas.datasets.\"${name}\": use a plain name (letters, digits, _ . : -), no slashes.";
+      }
+      {
+        assertion = !(builtins.elem name reservedNames);
+        message = "nixnas.nas.datasets.\"${name}\": that name is used by NixNAS itself; pick another.";
+      }
+      {
+        assertion = lib.hasPrefix "/" d.mountpoint && d.mountpoint != "/"
+          && !(lib.any (r: under r d.mountpoint) reservedPaths);
+        message = "nixnas.nas.datasets.\"${name}\".mountpoint = \"${d.mountpoint}\": use an absolute path outside /tank/backups and /tank/gitea.";
+      }
+    ]) cfg.datasets) ++ [
+      {
+        assertion = lib.length mountpoints == lib.length (lib.unique mountpoints);
+        message = "nixnas.nas.datasets: two datasets have the same mountpoint.";
       }
     ];
 
@@ -171,10 +241,59 @@ in
         autosnap = true;
         autoprune = true;
       };
-      datasets.${backupsRoot} = {
+      datasets = {
+        ${backupsRoot} = {
+          useTemplate = [ "daily-only" ];
+          recursive = true; # include tank/backups-enc/laptop atomically
+        };
+      } // lib.mapAttrs' (name: _: lib.nameValuePair "${pool}/${name}" {
         useTemplate = [ "daily-only" ];
-        recursive = true; # include tank/backups-enc/laptop atomically
+        recursive = true;
+      }) (lib.filterAttrs (_: d: d.snapshots) cfg.datasets);
+    };
+
+    # ---- Extra datasets ----
+    # Create any missing nixnas.nas.datasets entry and make sure each one
+    # is mounted. Runs after the pool import at boot, and again on a
+    # switch whenever the list changes. Nothing here ever destroys or
+    # changes an existing dataset.
+    systemd.services.nixnas-datasets = lib.mkIf (cfg.datasets != { }) {
+      description = "Create and mount NixNAS extra datasets";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "zfs-import-${pool}.service" "zfs-mount.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
       };
+      script = ''
+        if ! ${zpool} list ${pool} >/dev/null 2>&1; then
+          echo "Pool '${pool}' is not imported; skipping the extra datasets."
+          exit 0
+        fi
+
+        failed=0
+        ensure() {
+          ds="$1" mp="$2"
+          if ! ${zfs} list -H -o name "$ds" >/dev/null 2>&1; then
+            echo "Creating $ds at $mp"
+            ${zfs} create -o mountpoint="$mp" "$ds" || { echo "Could not create $ds"; failed=1; }
+            return
+          fi
+          current="$(${zfs} get -H -o value mountpoint "$ds")"
+          if [ "$current" != "$mp" ]; then
+            echo "Note: $ds already exists with mountpoint $current, not $mp; leaving it as it is."
+          fi
+          if [ "$(${zfs} get -H -o value mounted "$ds")" != "yes" ] \
+            && [ "$(${zfs} get -H -o value keystatus "$ds")" != "unavailable" ]; then
+            ${zfs} mount "$ds" || { echo "Could not mount $ds"; failed=1; }
+          fi
+        }
+
+        ${lib.concatStrings (lib.mapAttrsToList (name: d: ''
+          ensure ${lib.escapeShellArg "${pool}/${name}"} ${lib.escapeShellArg d.mountpoint}
+        '') cfg.datasets)}
+        exit "$failed"
+      '';
     };
 
     # ---- SSH and accounts ----
