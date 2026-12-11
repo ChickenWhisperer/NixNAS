@@ -2,9 +2,10 @@
 # nas-configuration.nix  (nixnas-version: 5; read by upgrade.sh, leave this line in)
 #
 # A complete /etc/nixos/configuration.nix for the NAS. Everything NixNAS
-# does lives in the nixnas/ folder (copy it to /etc/nixos/nixnas); this
-# file only switches it on, in the two lines marked "NixNAS". The rest
-# is ordinary per-machine NixOS setup.
+# does lives in the NixNAS repo on GitHub, which this file fetches on
+# every rebuild (nothing to copy or keep up to date by hand). It only
+# switches NixNAS on, in the two lines marked "NixNAS"; the rest is
+# ordinary per-machine NixOS setup.
 #
 # Before deploying, fill in:
 #   - YOUR_HOSTID       head -c4 /dev/urandom | od -A none -t x4
@@ -22,7 +23,7 @@
 { config, lib, pkgs, ... }:
 
 {
-  imports = [ ./hardware-configuration.nix ./nixnas ]; # NixNAS
+  imports = [ ./hardware-configuration.nix (builtins.fetchTarball "https://github.com/ChickenWhisperer/NixNAS/archive/refs/heads/main.tar.gz") ]; # NixNAS
   nixnas.nas = { enable = true; adminUser = "YOUR_USERNAME"; laptopSshKeys = [ "LAPTOP_SSH_PUBKEY" ]; }; # NixNAS
 
   boot.loader.systemd-boot.enable = true;

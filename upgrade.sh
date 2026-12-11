@@ -24,8 +24,9 @@
 #                        backup instead of cutting it off, and the
 #                        laptop's gitea unlock waits for that reboot.
 #
-#   v5 (this version)    NixNAS is a NixOS module in /etc/nixos/nixnas,
-#                        switched on with a couple of options. gitea is
+#   v5 (this version)    NixNAS is a NixOS module that each machine
+#                        fetches from GitHub on every rebuild, switched
+#                        on with a couple of options. gitea is
 #                        gone; its dataset (tank/gitea-enc) is kept, not
 #                        deleted. See "Retiring gitea" in the README.
 #
@@ -51,14 +52,11 @@
 #      into their own encryption roots (same key, same passphrase) and
 #      renames them to tank/gitea-enc and tank/backups-enc. These are
 #      metadata operations: no data is copied, snapshots are kept.
-#   2. Copies the nixnas/ module folder to /etc/nixos/nixnas (showing the
-#      diff and asking first when one is already there; the old folder
-#      is kept as nixnas.pre-upgrade-<date>).
-#   3. Writes an updated config next to your current one (*.new) with
+#   2. Writes an updated config next to your current one (*.new) with
 #      your values (username, NAS IP, host ID, time zone, SSH key and
 #      stateVersion) carried over, shows the diff, and installs it only
 #      if you say so. The old file is kept as *.pre-upgrade-<date>.
-#   4. With --release, moves the 'nixos' channel forward one release at
+#   3. With --release, moves the 'nixos' channel forward one release at
 #      a time up to the one you name, rebuilding at each step. If a
 #      rebuild fails, the channel is put back and the script stops.
 #      system.stateVersion is never changed.
@@ -74,7 +72,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NIXOS_DIR="${NIXOS_DIR:-/etc/nixos}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 CURRENT_VERSION=5
-MODULE_CHANGED=0
 INSTALLED=0
 TEMPLATE=""
 
@@ -156,7 +153,7 @@ pool_layout() {
 # v1 ... v5 | module | unknown
 # "module" is a config you wrote yourself that switches on the NixNAS
 # module (nixnas.nas or nixnas.laptop) without the template's marker
-# line. Such a config is left alone; only the module folder is updated.
+# line. Such a config is left alone.
 config_version() {
   local f="$1" marker
   marker="$(extract "$f" '.*nixnas-version:[[:space:]]*([0-9]+).*')"
@@ -169,12 +166,6 @@ config_version() {
 }
 
 config_is_current() { [ "$1" = "v$CURRENT_VERSION" ] || [ "$1" = module ]; }
-
-module_version() { # dir
-  local f="$1/default.nix"
-  [ -f "$f" ] || { echo none; return; }
-  echo "v$(extract "$f" '.*nixnas-version:[[:space:]]*([0-9]+).*')"
-}
 
 check_value() { # name value
   [ -n "$2" ] || die "Couldn't find $1 in your current config. Merge the new template by hand."
@@ -224,41 +215,6 @@ render_laptop_config() { # user ip -> stdout
   t="${t//YOUR_USERNAME/$1}"
   t="${t//YOUR_NAS_IP/$2}"
   printf '%s\n' "$t"
-}
-
-# Copy this repo's nixnas/ folder to $NIXOS_DIR/nixnas, showing the diff
-# and asking first. Sets MODULE_CHANGED=1 when it copied something.
-# Returns 1 if you said no.
-install_module() {
-  local src="$SCRIPT_DIR/nixnas" dst="$NIXOS_DIR/nixnas"
-  [ -f "$src/default.nix" ] || die "$src not found. Run this from a full copy of the NixNAS repo."
-  if [ -d "$dst" ] && diff -qr "$dst" "$src" >/dev/null 2>&1; then
-    note "The NixNAS module in $dst is up to date."
-    return 0
-  fi
-  if [ -d "$dst" ]; then
-    note "Proposed changes to the NixNAS module in $dst"
-    diff -ru "$dst" "$src" || true
-    echo
-    echo "Lines starting with '-' are in your current module but not the new one."
-    echo "Keep your own changes in configuration.nix (as options), not in $dst."
-  else
-    note "Installing the NixNAS module to $dst"
-  fi
-  if [ "$DRY_RUN" = 1 ]; then
-    echo "[dry-run] would copy $src to $dst"
-    MODULE_CHANGED=1
-    return 0
-  fi
-  if confirm "Install the module now? (a folder already there is kept as $dst.pre-upgrade-$STAMP)"; then
-    if [ -e "$dst" ]; then mv "$dst" "$dst.pre-upgrade-$STAMP"; fi
-    cp -r "$src" "$dst"
-    echo "Installed $dst."
-    MODULE_CHANGED=1
-    return 0
-  fi
-  echo "Left $dst unchanged."
-  return 1
 }
 
 # Show the diff, then install on request. Returns 1 if not installed.
@@ -488,11 +444,6 @@ cmd_status() {
     echo "Laptop config:   $v ($f)$(config_is_current "$v" || echo " - run: sudo $0 laptop")"
   fi
 
-  if [ -d "$NIXOS_DIR/nixnas" ]; then
-    v="$(module_version "$NIXOS_DIR/nixnas")"
-    echo "NixNAS module:   $v ($NIXOS_DIR/nixnas)$( [ "$v" = "v$CURRENT_VERSION" ] || echo " - run: sudo $0 nas (or laptop)")"
-  fi
-
   if command -v nix-channel >/dev/null; then
     url="$(channel_url || true)"
     echo "NixOS channel:   ${url:-none}"
@@ -512,31 +463,25 @@ find_laptop_config() {
   return 1
 }
 
-# Install the module and, when the config is older, a new config; then
-# rebuild. Sets INSTALLED=1 when the machine ends up on this version.
+# Install a new config when the current one is older, then rebuild
+# (which fetches NixNAS from GitHub). Sets INSTALLED=1 when the machine
+# ends up on this version.
 update_machine() { # config-file render-function [render args...]
   local f="$1" v; shift
   INSTALLED=0
   v="$(config_version "$f")"
 
-  if ! install_module; then
-    warn "Not changing $f: the new config needs the module."
-    return 0
-  fi
-
   if config_is_current "$v"; then
     note "$(basename "$f") is already current ($v)."
     INSTALLED=1
-  else
-    note "$(basename "$f") is $v; generating v$CURRENT_VERSION from $TEMPLATE"
-    "$@" > "$f.new"
-    install_config "$f" "$f.new" && INSTALLED=1
+    return 0
   fi
 
-  if [ "$INSTALLED" = 1 ] && { [ "$MODULE_CHANGED" = 1 ] || ! config_is_current "$v"; }; then
+  note "$(basename "$f") is $v; generating v$CURRENT_VERSION from $TEMPLATE"
+  "$@" > "$f.new"
+  if install_config "$f" "$f.new"; then
+    INSTALLED=1
     run nixos-rebuild switch
-  elif [ "$INSTALLED" = 0 ] && [ "$MODULE_CHANGED" = 1 ]; then
-    echo "The module is in place, but nothing imports it until you install $f.new."
   fi
 }
 

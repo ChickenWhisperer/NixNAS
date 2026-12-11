@@ -182,10 +182,10 @@ Recovery complete.
 
 Remaining steps to make this machine the new "laptop":
 
-  1. Copy the nixnas/ folder and laptop-configuration.nix from the
-     NixNAS repo into /etc/nixos/, fill in your username and the NAS
-     IP, import ./laptop-configuration.nix from configuration.nix,
-     and run: sudo nixos-rebuild switch
+  1. Copy laptop-configuration.nix from the NixNAS repo into
+     /etc/nixos/, fill in your username and the NAS IP, import
+     ./laptop-configuration.nix from configuration.nix, and run:
+     sudo nixos-rebuild switch
   2. Verify the timer exists:
        systemctl list-timers | grep nas-backup
   3. Optionally run a manual backup to confirm the loop:

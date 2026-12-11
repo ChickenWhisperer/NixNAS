@@ -4,10 +4,10 @@ A declarative, encrypted NAS + automated nightly backup setup on NixOS.
 
 Pair a NAS (ZFS mirror, snapshots, daily scrubs) with a laptop (nightly
 rsync backups, auto-updates, screen-locked overnight). NixNAS is one
-NixOS module, the `nixnas/` folder: copy it to `/etc/nixos/nixnas` and
-switch it on with two lines in each machine's `configuration.nix`. The
-only state outside the configs is a small encryption-key file on the
-laptop.
+NixOS module that each machine fetches from this GitHub repo whenever
+it rebuilds, switched on with two lines in its `configuration.nix`.
+Nothing is copied into `/etc/nixos`, and the only state outside the
+configs is a small encryption-key file on the laptop.
 
 Already running an earlier version? See [Upgrading](#upgrading).
 
@@ -43,7 +43,7 @@ Already running an earlier version? See [Upgrading](#upgrading).
 
 | File | Runs on | Purpose |
 |---|---|---|
-| `nixnas/` | both | the NixNAS module; copy to `/etc/nixos/nixnas` |
+| `nixnas/` | both | the NixNAS module, fetched from GitHub (see [Where the module comes from](#where-the-module-comes-from)) |
 | `laptop-setup.sh` | laptop, once | SSH keypair + `~/.config/nas-key` from your passphrase |
 | `nas-configuration.nix` | NAS | an example `/etc/nixos/configuration.nix` that switches the module on |
 | `nas-setup.sh` | NAS, once | creates the encrypted pool and datasets |
@@ -91,7 +91,7 @@ adjust the configs. The included scripts assume the mirror layout.
    file is the usual machine setup (boot loader, host name, user):
 
    ```nix
-   imports = [ ./hardware-configuration.nix ./nixnas ];
+   imports = [ ./hardware-configuration.nix (builtins.fetchTarball "https://github.com/ChickenWhisperer/NixNAS/archive/refs/heads/main.tar.gz") ];
    nixnas.nas = { enable = true; adminUser = "you"; laptopSshKeys = [ "ssh-ed25519 AAAA... you@laptop" ]; };
    ```
 
@@ -99,14 +99,15 @@ adjust the configs. The included scripts assume the mirror layout.
    `nixos-generate-config` wrote, add those two lines and
    `networking.hostId` to it instead.
 
-4. **Deploy the NAS config**: copy the `nixnas/` folder to the NAS's
-   `/etc/nixos/nixnas`, copy `nas-configuration.nix` to
-   `/etc/nixos/configuration.nix`, and run `sudo nixos-rebuild switch`.
+4. **Deploy the NAS config**: copy `nas-configuration.nix` to the NAS's
+   `/etc/nixos/configuration.nix` and run `sudo nixos-rebuild switch`.
+   The rebuild fetches NixNAS from GitHub, so the NAS needs internet
+   access.
 
    ```sh
-   scp -r nixnas nas-configuration.nix YOUR_USERNAME@YOUR_NAS_IP:/tmp/
+   scp nas-configuration.nix YOUR_USERNAME@YOUR_NAS_IP:/tmp/
    ssh -t YOUR_USERNAME@YOUR_NAS_IP \
-     'sudo cp -r /tmp/nixnas /etc/nixos/ && sudo cp /tmp/nas-configuration.nix /etc/nixos/configuration.nix && sudo nixos-rebuild switch'
+     'sudo cp /tmp/nas-configuration.nix /etc/nixos/configuration.nix && sudo nixos-rebuild switch'
    ```
 
 5. **Run `nas-setup.sh` on the NAS**, giving it the encryption key and
@@ -133,16 +134,16 @@ adjust the configs. The included scripts assume the mirror layout.
    for them. Either way it asks you to type `YES` before erasing them.
 
 6. **Edit `laptop-configuration.nix`** to fill in your username and the
-   NAS IP (see [Hostname resolution](#hostname-resolution)), copy it and
-   the `nixnas/` folder to the laptop's `/etc/nixos/`, and import it
-   from your existing `/etc/nixos/configuration.nix`:
+   NAS IP (see [Hostname resolution](#hostname-resolution)), copy it to
+   the laptop's `/etc/nixos/`, and import it from your existing
+   `/etc/nixos/configuration.nix`:
 
    ```nix
    imports = [ ./hardware-configuration.nix ./laptop-configuration.nix ];
    ```
 
    (Or put its two lines straight into `configuration.nix`:
-   `./nixnas` in `imports`, and
+   `(builtins.fetchTarball "https://github.com/ChickenWhisperer/NixNAS/archive/refs/heads/main.tar.gz")` in `imports`, and
    `nixnas.laptop = { enable = true; user = "you"; nasAddress = "192.168.1.50"; };`.)
 
    Then run `sudo nixos-rebuild switch`.
@@ -189,12 +190,46 @@ without telling anyone:
 journalctl -u nixos-upgrade -n 20
 ```
 
+## Where the module comes from
+
+Both configs import NixNAS with
+
+```nix
+(builtins.fetchTarball "https://github.com/ChickenWhisperer/NixNAS/archive/refs/heads/main.tar.gz")
+```
+
+so every `nixos-rebuild` downloads the current `main` branch into the
+Nix store and builds from that. There's no copy in `/etc/nixos` and no
+extra channel to keep in sync. Nix reuses a download for up to an hour,
+and the nightly 03:30 upgrade picks up whatever is on `main` by then.
+
+Three things follow from that:
+
+- **A rebuild needs GitHub.** If GitHub can't be reached (and the last
+  download is over an hour old), the rebuild stops with an error and
+  the machine keeps running its current system. The nightly upgrade
+  just tries again the next night.
+- **Whatever is on `main` reaches both machines**, as root, at their
+  next rebuild. Merge to `main` only what you're ready to run.
+- **You can pin it.** To stay on one version until you choose to move,
+  point at a commit and give its hash. Nix then keeps that copy for
+  good, and it works offline:
+
+  ```nix
+  (builtins.fetchTarball {
+    url = "https://github.com/ChickenWhisperer/NixNAS/archive/<commit>.tar.gz";
+    sha256 = "<hash>";  # nix-prefetch-url --unpack <that url>
+  })
+  ```
+
+To try changes before pushing them, import a local checkout instead,
+such as `/home/you/NixNAS`, and switch back afterwards.
+
 ## Options
 
 Everything has a default that matches the schedule above, so only
 `enable` and the few values marked *required* need setting. Set them
-in `configuration.nix` (or `laptop-configuration.nix`), never by
-editing the `nixnas/` folder, so that upgrades can replace the folder.
+in `configuration.nix` (or `laptop-configuration.nix`).
 
 | Option | Default | What it does |
 |---|---|---|
@@ -236,7 +271,7 @@ It handles both earlier versions of this repo:
 | v2 (September 2026) | split roots: `tank/gitea-enc`, `tank/backups-enc` | its gitea `DOMAIN` setting is rejected by current NixOS 26.05, so the nightly 03:30 upgrade fails on the NAS |
 | v3 (December 2026) | same as v2 | configs carry a `nixnas-version: 3` line; the 04:00 NAS reboot can cut off a backup that runs longer than an hour |
 | v4 (December 2026) | same as v2 | the NAS reboot waits for a running backup, and the gitea unlock waits for the reboot |
-| v5 (current) | `tank/backups-enc`; `tank/gitea-enc` kept but unused | NixNAS is the `nixnas/` module, switched on with a couple of options; gitea is removed (see [Retiring gitea](#retiring-gitea)) |
+| v5 (current) | `tank/backups-enc`; `tank/gitea-enc` kept but unused | NixNAS is a module fetched from GitHub, switched on with a couple of options; gitea is removed (see [Retiring gitea](#retiring-gitea)) |
 
 Run it from a copy of this repo, NAS first, then the laptop, on the
 same day and outside the 02:00–04:10 window. Start with `status`, which
@@ -274,10 +309,7 @@ What it does:
    against the pool before changing anything, and offers to destroy the
    now-empty `tank/encrypted` afterwards (default: keep it, locked). If
    it's interrupted, run it again; it picks up where it stopped.
-2. **Module:** copies the `nixnas/` folder to `/etc/nixos/nixnas`. If
-   one is already there, it shows the diff first and keeps the old
-   folder as `nixnas.pre-upgrade-<date>`.
-3. **Configs:** writes the new config next to your current one
+2. **Configs:** writes the new config next to your current one
    (`configuration.nix.new` or `laptop-configuration.nix.new`) with your
    username, NAS IP, host ID, time zone, SSH key and `stateVersion`
    carried over, shows you the diff, and installs it only if you say
@@ -287,8 +319,8 @@ What it does:
    such as `nixnas.laptop.extraExcludes`). On the laptop, it refuses to
    install the new module while the NAS is still in the v1 layout. A
    config you wrote yourself that already sets `nixnas.nas` or
-   `nixnas.laptop` is left alone; only the module folder is updated.
-4. **`--release 26.11`** (optional): moves the `nixos` channel forward
+   `nixnas.laptop` is left alone.
+3. **`--release 26.11`** (optional): moves the `nixos` channel forward
    one release at a time (a v1 install on 25.11 goes through 26.05
    first) and rebuilds at each step. If a rebuild fails, the channel is
    put back and the script stops. The NAS uses `nixos-rebuild boot`, so
@@ -446,8 +478,7 @@ use `nas.local` in place of `YOUR_NAS_IP` in the commands here.
 - **Different excludes for backup:** add to `nixnas.laptop.extraExcludes`,
   or replace the built-in list with `nixnas.laptop.excludes`.
 - **Anything the options don't cover:** set ordinary NixOS options in
-  `configuration.nix`; they merge with the module's. Keep the `nixnas/`
-  folder unedited so `upgrade.sh` can replace it cleanly.
+  `configuration.nix`; they merge with the module's.
 
 ## License
 
