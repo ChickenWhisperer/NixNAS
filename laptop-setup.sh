@@ -85,15 +85,16 @@ Done.
 
 1. Encryption key written to: $KEY_FILE
 
-2. Paste this SSH public key into nas-configuration.nix, in all
-   three places marked LAPTOP_SSH_PUBKEY:
+2. Paste this SSH public key into nas-configuration.nix, where it
+   says LAPTOP_SSH_PUBKEY:
 
 EOF
 cat "${SSH_KEY}.pub"
 cat <<EOF
 
-3. Deploy nas-configuration.nix on the NAS (nixos-rebuild switch),
-   then create the pool from this laptop:
+3. Deploy the NAS: copy the nixnas/ folder to /etc/nixos/nixnas and
+   nas-configuration.nix to /etc/nixos/configuration.nix, run
+   nixos-rebuild switch, then create the pool from this laptop:
 
      ssh YOUR_USERNAME@YOUR_NAS_IP 'ls -l /dev/disk/by-id/' | grep -v part
      scp $KEY_FILE nas-setup.sh YOUR_USERNAME@YOUR_NAS_IP:/tmp/
@@ -102,8 +103,9 @@ cat <<EOF
          /dev/disk/by-id/ata-DISK1 /dev/disk/by-id/ata-DISK2'
      ssh YOUR_USERNAME@YOUR_NAS_IP 'shred -u /tmp/nas-key /tmp/nas-setup.sh'
 
-4. Fill in laptop-configuration.nix (username, NAS IP), import it
-   from your /etc/nixos/configuration.nix, and rebuild.
+4. Copy the nixnas/ folder and laptop-configuration.nix to this
+   laptop's /etc/nixos/, fill in your username and the NAS IP, import
+   ./laptop-configuration.nix from configuration.nix, and rebuild.
 
 ================================================================
 EOF

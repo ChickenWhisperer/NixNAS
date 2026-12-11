@@ -2,9 +2,8 @@
 #
 # nas-setup.sh — run once on the NAS, as root.
 #
-# Run AFTER nas-configuration.nix has been deployed (it creates the
-# 'backup' user this script chowns to; gitea failing to start until
-# this script finishes is expected).
+# Run AFTER the NAS configuration (nixnas.nas.enable = true) has been
+# deployed: it creates the 'backup' user this script chowns to.
 #
 # Usage:
 #
@@ -24,17 +23,14 @@
 #       /dev/disk/by-id/ata-... /dev/disk/by-id/ata-...'
 #   ssh YOUR_USERNAME@YOUR_NAS_IP 'shred -u /tmp/nas-key /tmp/nas-setup.sh'
 #
-# Creates (Design A: two independent encryption roots, one shared key):
+# Creates:
 #
 #   tank                        (mirror, mountpoint=none)
-#   tank/gitea-enc              encryption root -> /tank/gitea
 #   tank/backups-enc            encryption root -> /tank/backups
 #   tank/backups-enc/laptop     child            -> /tank/backups/laptop
 #
-# gitea-enc and backups-enc lock/unlock independently: gitea stays
-# unlocked all day, backups are unlocked only during the 03:00 sync.
-# Both use the same key (sha256 of your passphrase), so recovery needs
-# only the one passphrase.
+# backups-enc is unlocked only during the laptop's 03:00 sync. Its key
+# is sha256 of your passphrase, so recovery needs only the passphrase.
 #
 
 set -euo pipefail
@@ -111,17 +107,9 @@ zpool create -f \
   -m none \
   tank mirror "$DISK1" "$DISK2"
 
-# ---- Encryption root #1: gitea ----
+# ---- Encryption root: backups ----
 # Explicit mountpoints everywhere: the dataset name and the filesystem
 # path should correspond visibly (a hard-won lesson).
-zfs create \
-  -o encryption=aes-256-gcm \
-  -o keyformat=hex \
-  -o keylocation="file://$KEYFILE" \
-  -o mountpoint=/tank/gitea \
-  tank/gitea-enc
-
-# ---- Encryption root #2: backups ----
 zfs create \
   -o encryption=aes-256-gcm \
   -o keyformat=hex \
@@ -133,10 +121,9 @@ zfs create \
   -o mountpoint=/tank/backups/laptop \
   tank/backups-enc/laptop
 
-# ---- Switch key sources to prompt (stdin) ----
-# From now on, keys are piped over SSH from the laptop; nothing on the
+# ---- Switch the key source to prompt (stdin) ----
+# From now on, the key is piped over SSH from the laptop; nothing on the
 # NAS can unlock the pool by itself.
-zfs set keylocation=prompt tank/gitea-enc
 zfs set keylocation=prompt tank/backups-enc
 
 # ---- Permissions ----
@@ -155,15 +142,9 @@ zfs list -o name,encryption,keystatus,mountpoint,used,available
 
 cat <<'EOF'
 
-Both encryption roots are currently unlocked. After any reboot they
-are locked again. Normal operation:
-
-  - gitea-enc:   unlocked by the laptop's unlock-nas timer at 04:05
-                 (or manually: run `unlock-nas` on the laptop)
-  - backups-enc: unlocked only during the 03:00 backup bracket
-
-Now on the NAS: systemctl restart gitea
-(it was failing until this pool existed; it should start cleanly now).
+The backups dataset is unlocked right now. The laptop's first backup
+(or the next reboot) locks it again; after that, the laptop unlocks it
+only for the length of its 03:00 backup.
 
 Finally, shred the key file you copied here:
   shred -u /tmp/nas-key
